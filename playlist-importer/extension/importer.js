@@ -3,6 +3,7 @@
 (() => {
   if (window.top !== window) return
   const playlists = window.PLAYLIST_IMPORTER_DATA
+  const SET = window.PLAYLIST_IMPORTER_SET || '' // a name here keeps this list's progress apart from other lists
   const BATCH = 50
   const PAUSE = window.PLAYLIST_IMPORTER_PAUSE ?? 1000
   const sleep = ms => new Promise(done => setTimeout(done, ms))
@@ -87,7 +88,7 @@
 
   let key, progress
   function loadProgress(account) {
-    key = 'playlist-importer:' + account
+    key = 'playlist-importer:' + (SET && SET + ':') + account
     progress = JSON.parse(localStorage.getItem(key) || '{}') // { playlist number: { id, sent, refused } }
   }
   const save = () => localStorage.setItem(key, JSON.stringify(progress))
@@ -119,14 +120,14 @@
   function idle(message) {
     const left = remaining()
     const refused = Object.values(progress).reduce((n, p) => n + (p.refused || 0), 0)
-    if (!left.length) message = `All done! ${count(playlists.length, 'playlist')} are in your Library.` + (refused ? ` ${count(refused, 'song')} couldn’t be added.` : '')
+    if (!left.length) message = (playlists.length === 1 ? `All done! “${playlists[0][0]}” is in your Library.` : `All done! ${count(playlists.length, 'playlist')} are in your Library.`) + (refused ? ` ${count(refused, 'song')} couldn’t be added.` : '')
     text.textContent = message || `Signed in as ${account}. ${count(left.length, 'playlist')} to add.`
-    all.textContent = left.length === playlists.length ? 'Add all my playlists' : `Add the other ${left.length}`
+    all.textContent = playlists.length === 1 ? `Add “${playlists[0][0]}”` : left.length === playlists.length ? 'Add all my playlists' : `Add the other ${left.length}`
     const small = left.find(i => playlists[i][1].length >= 5 && playlists[i][1].length <= 15) ?? left[0]
     one.textContent = left.length ? `Try one first: ${playlists[small][0]}` : ''
     one.onclick = () => run([small])
     all.onclick = () => run(remaining())
-    show(all, left.length); show(one, left.length === playlists.length); show(stop, false); show(bar, false)
+    show(all, left.length); show(one, playlists.length > 1 && left.length === playlists.length); show(stop, false); show(bar, false)
   }
 
   async function addPlaylist(i) {
