@@ -22,6 +22,17 @@ The app opens in your browser at http://127.0.0.1:8770.
 You can pause or close the app at any point. Progress is saved in
 `~/.playlist-importer`; your sign-in isn't saved, so you connect again next time.
 
+## Chrome add-on
+
+`extension/` adds already-matched playlists from inside music.youtube.com, using the sign-in the
+page already has. It needs `extension/playlists.js` (not in the repo, as it's personal):
+
+```js
+window.PLAYLIST_IMPORTER_DATA = [["Playlist name", ["videoId1", "videoId2"]]]
+```
+
+Load it from `chrome://extensions` with Developer mode on, then **Load unpacked**.
+
 ## CSV files that work
 
 One row per song, with a header row. Column names are detected, and you can
