@@ -18,11 +18,13 @@ from ytmusicapi import YTMusic
 from ytmusicapi.exceptions import YTMusicError
 from ytmusicapi.helpers import initialize_headers
 
+import browser_signin
 import importer
 from importer import ImportProblem
 
 HERE = Path(__file__).parent
 STATE_FILE = Path(os.environ.get("PLAYLIST_IMPORTER_HOME", Path.home() / ".playlist-importer")) / "progress.json"
+BUNDLE = HERE / "playlists.json"  # optional: playlists with their songs already found
 PORT = int(os.environ.get("PORT", 8765))
 BATCH = 50
 MAX_BODY = 60_000_000
@@ -44,6 +46,7 @@ class App:
         self.stop = threading.Event()
         self.client = None
         self.account = None
+        self.accounts = []  # (client, name, handle) to choose from
         if STATE_FILE.exists():
             try:
                 self.playlists = json.loads(STATE_FILE.read_text("utf-8"))
@@ -57,6 +60,26 @@ class App:
             temp = STATE_FILE.with_suffix(".tmp")
             temp.write_text(json.dumps(self.playlists, ensure_ascii=False), "utf-8")
             temp.replace(STATE_FILE)
+
+    def load_bundle(self):
+        """Use the songs found in advance, unless the saved list no longer has anything to look for."""
+        if not BUNDLE.exists():
+            return
+        bundle = json.loads(BUNDLE.read_text("utf-8"))
+        with self.lock:
+            if self.playlists and not any(t["status"] == "waiting" for p in self.playlists for t in p["tracks"]):
+                return
+            if any(p["id"] for p in self.playlists):  # keep playlists that already exist on YouTube Music
+                key = lambda t: (t["title"], t["artist"], t["album"])
+                known = {key(t): t for p in bundle for t in p["tracks"]}
+                for p in self.playlists:
+                    for t in p["tracks"]:
+                        if t["status"] == "waiting" and key(t) in known:
+                            t.update({k: known[key(t)][k] for k in ("status", "video_id", "candidates")})
+                    p["selected"] = True
+            else:
+                self.playlists = bundle
+            self.save()
 
     # ----- reading -----
 
@@ -72,7 +95,8 @@ class App:
                     "missing": count("missing"), "skipped": count("skipped"), "added": count("added"),
                 })
             return {"playlists": rows, "job": self.job, "message": self.message,
-                    "error": self.error, "account": self.account}
+                    "error": self.error, "account": self.account,
+                    "accounts": [{"name": name, "handle": handle} for _, name, handle in self.accounts]}
 
     def missing_csv(self):
         out = io.StringIO()
@@ -143,6 +167,46 @@ class App:
             raise ImportProblem("YouTube Music didn't accept that sign-in. Please copy a fresh request.") from None
         with self.lock:
             self.client, self.account = client, account
+
+    def find_accounts(self, browser):
+        """Every Google account signed in to that browser. Connects at once if there is only one."""
+        self.idle()
+        accounts = []
+        for cookie in browser_signin.signins(browser):
+            for number in range(5):
+                client = make_client({"cookie": cookie, "authorization": "SAPISIDHASH", "x-goog-authuser": str(number),
+                                      "origin": "https://music.youtube.com"})
+                try:
+                    info = client.get_account_info()
+                except requests.RequestException:
+                    raise ImportProblem("Couldn't reach YouTube Music. Check your internet connection.") from None
+                except Exception:  # no account with this number
+                    break
+                account = (info["accountName"], info.get("channelHandle") or "")
+                if account in [a[1:] for a in accounts]:
+                    break
+                accounts.append((client, *account))
+        if not accounts:
+            raise ImportProblem("YouTube Music didn't accept that sign-in. Open music.youtube.com in that browser, "
+                                "check you're signed in, then try again.")
+        with self.lock:
+            self.client = self.account = None
+            self.accounts = accounts
+            if len(accounts) == 1:
+                self.use_account(0)
+
+    def use_account(self, number):
+        with self.lock:
+            self.idle()
+            self.client, name, handle = self.accounts[number]
+            self.account = f"{name} ({handle})" if handle else name
+            self.accounts = []
+
+    def sign_out(self):
+        with self.lock:
+            self.idle()
+            self.client = self.account = None
+            self.accounts = []
 
     # ----- background jobs -----
 
@@ -325,6 +389,12 @@ class Handler(BaseHTTPRequestHandler):
             app.select(body["playlist"], body["selected"])
         elif path == "/api/signin":
             app.sign_in(body["text"])
+        elif path == "/api/accounts":
+            app.find_accounts(body["browser"])
+        elif path == "/api/account":
+            app.use_account(body["number"])
+        elif path == "/api/signout":
+            app.sign_out()
         elif path in ("/api/match", "/api/import"):
             app.start(path.rsplit("/", 1)[1])
         elif path == "/api/pause":
@@ -341,6 +411,7 @@ def main():
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     except OSError:
         sys.exit(f"Port {PORT} is busy. The app may already be open at http://127.0.0.1:{PORT}")
+    app.load_bundle()
     url = f"http://127.0.0.1:{PORT}"
     print(f"Playlist Importer is running at {url}\nKeep this window open. Press Ctrl+C to quit.")
     if "--no-browser" not in sys.argv:

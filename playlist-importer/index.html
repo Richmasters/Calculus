@@ -58,7 +58,12 @@ li{margin-bottom:6px}
 <section id="step-send" hidden>
   <h2>3. Send to YouTube Music</h2>
   <div id="connect">
-    <p>YouTube Music has no sign-in button for apps like this, so you copy your sign-in from your browser. On a computer, in Chrome or Edge:</p>
+    <p>Which browser are you signed in to YouTube Music with, on this computer?</p>
+    <div class="row" id="browsers"><button class="go" data-browser="chrome">Chrome</button><button data-browser="safari">Safari</button><button data-browser="firefox">Firefox</button><button data-browser="edge">Edge</button></div>
+    <p class="soft" style="margin-top:12px">Your Mac may ask for your password. That’s your Mac login password, and it lets the app read the browser’s saved sign-in. Only the YouTube part is used. It’s sent only to YouTube Music, and forgotten when you close the app.</p>
+    <div id="accounts" hidden><p>Which account should get the playlists?</p><div class="row"></div></div>
+    <details><summary>If that doesn’t work, copy the sign-in by hand</summary>
+    <p style="margin-top:12px">On a computer, in Chrome or Edge:</p>
     <ol>
       <li>Open <a href="https://music.youtube.com" target="_blank" rel="noopener" style="color:inherit">music.youtube.com</a> and make sure you’re signed in.</li>
       <li>Press F12 (Mac: ⌥⌘I), then open the <b>Network</b> tab.</li>
@@ -68,12 +73,14 @@ li{margin-bottom:6px}
     </ol>
     <label for="signin" class="soft">Copied request</label>
     <textarea id="signin" rows="4" spellcheck="false" autocomplete="off"></textarea>
-    <p class="soft" style="margin-top:8px">This text gives access to your account, so don’t share it with anyone. The app sends it only to YouTube Music and forgets it when you close the app.</p>
-    <button class="go" id="connect-go">Connect</button>
+    <p class="soft" style="margin-top:8px">This text gives access to your account, so don’t share it with anyone.</p>
+    <button id="connect-go">Connect</button>
+    </details>
   </div>
   <div id="connected" hidden>
     <p>Connected as <b id="account"></b>. New playlists are private.</p>
     <button class="go" id="import">Add playlists to YouTube Music</button>
+    <button id="signout">Use a different account</button>
   </div>
 </section>
 </main>
@@ -215,6 +222,13 @@ $('connect-go').onclick = async () => {
   await run(async () => { state = await api('signin', { text: $('signin').value }); $('signin').value = '' })
   $('connect-go').disabled = false
 }
+for (const b of document.querySelectorAll('#browsers button')) b.onclick = async () => {
+  const all = document.querySelectorAll('#browsers button'), text = b.textContent
+  all.forEach(x => x.disabled = true); b.textContent = 'Connecting…'
+  await run(async () => { state = await api('accounts', { browser: b.dataset.browser }) })
+  all.forEach(x => x.disabled = false); b.textContent = text
+}
+$('signout').onclick = () => act('signout')
 $('import').onclick = () => act('import')
 $('pause').onclick = () => act('pause')
 
@@ -230,6 +244,10 @@ function render() {
   $('all').disabled = $('none').disabled = !!state.job; $('reset').disabled = !!state.job
   $('missing').parentElement.hidden = !(sum('check') + sum('missing') + sum('skipped'))
   $('connect').hidden = !!state.account; $('connected').hidden = !state.account; $('account').textContent = state.account || ''
+  const accounts = state.accounts || []
+  $('accounts').hidden = !accounts.length
+  $('accounts').lastElementChild.replaceChildren(...accounts.map((a, number) => el('button', { textContent: [a.name, a.handle].filter(Boolean).join(' '), onclick: () => act('account', { number }) })))
+  $('signout').disabled = !!state.job
   const ready = state.playlists.filter(p => p.selected).reduce((n, p) => n + p.ready, 0)
   $('import').disabled = !!state.job || !ready
   $('import').textContent = ready ? `Add ${plural(ready, 'song')} to YouTube Music` : 'Nothing left to add'

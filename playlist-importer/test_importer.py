@@ -1,11 +1,15 @@
+import json
 import os
 import tempfile
 import time
+from http.cookiejar import Cookie
+from pathlib import Path
 import unittest
 from unittest import mock
 
 os.environ["PLAYLIST_IMPORTER_HOME"] = tempfile.mkdtemp()
 import app as web
+import browser_signin
 import importer
 from importer import ImportProblem
 
@@ -137,6 +141,37 @@ class SignInTests(unittest.TestCase):
             importer.parse_signin("curl 'https://music.youtube.com' -H 'accept: */*'")
 
 
+def cookie(domain, name, value="v"):
+    return Cookie(0, name, value, None, False, domain, True, True, "/", True, True, None, False, None, None, {})
+
+
+class BrowserSignInTests(unittest.TestCase):
+    def test_only_youtube_cookies_are_kept(self):
+        jar = [cookie(".youtube.com", "__Secure-3PAPISID"), cookie(".bank.com", "secret"), cookie(".google.com", "SID")]
+        self.assertEqual(browser_signin.youtube_cookie(jar), "__Secure-3PAPISID=v")
+        self.assertIsNone(browser_signin.youtube_cookie([cookie(".youtube.com", "PREF")]))
+
+    def accounts(self, *names):
+        def client(headers):
+            fake = FakeYT()
+            fake.get_account_info = lambda: {"accountName": names[int(headers["x-goog-authuser"])], "channelHandle": None}
+            return fake
+        app = web.App()
+        with mock.patch.object(browser_signin, "signins", lambda b: ["c"]), mock.patch.object(web, "make_client", client):
+            app.find_accounts("chrome")
+        return app
+
+    def test_choosing_an_account(self):
+        app = self.accounts("Work", "Home")
+        self.assertIsNone(app.client)
+        app.use_account(1)
+        self.assertEqual(app.account, "Home")
+        self.assertTrue(app.client)
+        self.assertEqual(self.accounts("Only").account, "Only")
+        # YouTube may answer with the first account again for a number that doesn't exist
+        self.assertEqual(self.accounts("Same", "Same").account, "Same")
+
+
 class JobTests(unittest.TestCase):
     def setUp(self):
         self.app = web.App()
@@ -164,6 +199,21 @@ class JobTests(unittest.TestCase):
         self.assertEqual(self.yt.created, [("One", "PRIVATE")])
         self.assertEqual(self.yt.added["PL1"], ["axxxxxxxxxx"])
         self.assertIn("Someone", self.app.missing_csv())
+
+    def test_bundle_fills_in_songs_and_keeps_created_playlists(self):
+        song = {**track("Dreams", "Fleetwood Mac"), "status": "waiting", "candidates": []}
+        found = {**song, "status": "ready", "video_id": "a" * 11}
+        path = Path(tempfile.mkdtemp()) / "playlists.json"
+        path.write_text(json.dumps([{"name": "One", "id": None, "selected": True, "tracks": [found]}]))
+        with mock.patch.object(web, "BUNDLE", path):
+            for old_id in (None, "PL9"):
+                self.app.playlists = [{"name": "One", "id": old_id, "selected": False, "tracks": [dict(song)]}]
+                self.app.load_bundle()
+                p = self.app.playlists[0]
+                self.assertEqual((p["id"], p["selected"], p["tracks"][0]["status"]), (old_id, True, "ready"))
+            p["selected"] = False
+            self.app.load_bundle()  # nothing left to fill in, so choices are left alone
+            self.assertFalse(p["selected"])
 
     def test_only_ticked_playlists_are_searched(self):
         self.app.load([{"name": n, "tracks": [track("Dreams", "Fleetwood Mac")]} for n in ("One", "Two")])
