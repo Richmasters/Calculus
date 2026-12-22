@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Playlist Importer</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f5f3;--card:#fff;--ink:#1c1b1a;--soft:#66625d;--line:#dedad4;--go:#b3202a;--ok:#1d7044;--warn:#8d5a00}
+@media(prefers-color-scheme:dark){:root{--bg:#171615;--card:#211f1e;--ink:#f1eeea;--soft:#aaa49d;--line:#3a3735;--go:#c9333d;--ok:#67c493;--warn:#e5ae4d}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:820px;margin:auto;padding:32px 16px 64px}
+h1{font-size:28px;margin:0}h2{font-size:19px;margin:0 0 8px}p{margin:0 0 12px}.soft{color:var(--soft)}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:20px;margin-top:16px}
+button,.file{font:inherit;font-weight:600;display:inline-block;min-height:40px;padding:7px 16px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;cursor:pointer}
+.go{background:var(--go);border-color:var(--go);color:#fff}button:disabled{opacity:.5;cursor:default}
+:focus-visible,.file:focus-within{outline:3px solid var(--ok);outline-offset:2px}
+.file input{position:absolute;opacity:0;width:1px;height:1px}
+select,textarea,input[type=text]{font:inherit;width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:inherit}
+#drop{border:2px dashed var(--line);border-radius:10px;padding:28px 16px;text-align:center}#drop.over{border-color:var(--go)}
+.map{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:12px 0}.map label{font-size:14px;color:var(--soft)}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.pl{border-top:1px solid var(--line);padding:12px 0}.pl .name{flex:1;min-width:180px;font-weight:600;overflow-wrap:anywhere}
+.pl input[type=checkbox]{width:20px;height:20px}
+.counts{font-size:14px;font-weight:400;color:var(--soft)}.ok{color:var(--ok)}.warn{color:var(--warn)}
+.track{border-top:1px solid var(--line);padding:10px 0;display:grid;grid-template-columns:1fr 1fr;gap:12px;font-size:15px;overflow-wrap:anywhere}
+@media(max-width:600px){.track{grid-template-columns:1fr;gap:6px}}
+.tracks{margin:10px 0 0 32px}@media(max-width:600px){.tracks{margin-left:0}}
+#status{position:sticky;top:0;z-index:1}#error{color:var(--go);font-weight:600}@media(prefers-color-scheme:dark){#error{color:#ff8c93}}
+li{margin-bottom:6px}
+</style>
+</head>
+<body><main>
+<h1>Playlist Importer</h1>
+<p class="soft">Copy the playlists in a CSV file to YouTube Music.</p>
+
+<section id="status" hidden aria-live="polite"><div class="row"><span id="message" style="flex:1"></span><button id="pause">Pause</button></div><div id="error" role="alert"></div></section>
+
+<section id="step-file">
+  <h2>1. Choose your CSV</h2>
+  <div id="drop"><p>Drop one or more CSV files here</p><label class="file">Choose files<input id="files" type="file" accept=".csv,.tsv,.txt" multiple></label></div>
+  <div id="preview" hidden>
+    <p id="found" style="margin-top:16px"></p>
+    <div class="map" id="map"></div>
+    <div id="samples"></div>
+    <button class="go" id="load">Find these songs</button>
+  </div>
+</section>
+
+<section id="step-songs" hidden>
+  <div class="row"><h2 style="flex:1">2. Check your songs</h2><button id="reset">Start over</button></div>
+  <p class="soft">Songs marked “to check” are left out until you accept them.</p>
+  <button class="go" id="match">Continue finding songs</button>
+  <div id="playlists"></div>
+  <p style="margin:12px 0 0"><a id="missing" href="/api/missing.csv" style="color:inherit">Download the songs that aren’t being added</a></p>
+</section>
+
+<section id="step-send" hidden>
+  <h2>3. Send to YouTube Music</h2>
+  <div id="connect">
+    <p>YouTube Music has no sign-in button for apps like this, so you copy your sign-in from your browser. On a computer, in Chrome or Edge:</p>
+    <ol>
+      <li>Open <a href="https://music.youtube.com" target="_blank" rel="noopener" style="color:inherit">music.youtube.com</a> and make sure you’re signed in.</li>
+      <li>Press F12 (Mac: ⌥⌘I), then open the <b>Network</b> tab.</li>
+      <li>Type <b>browse</b> in the filter box, then click <b>Explore</b> or <b>Library</b> on the page.</li>
+      <li>Right-click a line starting with “browse”, then <b>Copy → Copy as cURL (bash)</b>. In Firefox: <b>Copy Value → Copy Request Headers</b>.</li>
+      <li>Paste it here.</li>
+    </ol>
+    <label for="signin" class="soft">Copied request</label>
+    <textarea id="signin" rows="4" spellcheck="false" autocomplete="off"></textarea>
+    <p class="soft" style="margin-top:8px">This text gives access to your account, so don’t share it with anyone. The app sends it only to YouTube Music and forgets it when you close the app.</p>
+    <button class="go" id="connect-go">Connect</button>
+  </div>
+  <div id="connected" hidden>
+    <p>Connected as <b id="account"></b>. New playlists are private.</p>
+    <button class="go" id="import">Add playlists to YouTube Music</button>
+  </div>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e }
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`
+let state = { playlists: [] }, files = [], mapping = {}, open = null, tracks = [], timer, localError = ''
+
+async function api(path, body) {
+  let res, data
+  try {
+    res = await fetch('/api/' + path, body === undefined ? {} : {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Playlist-Importer': '1' }, body: JSON.stringify(body) })
+    data = await res.json()
+  } catch { throw new Error('The app isn’t running. Start it again, then reload this page.') }
+  if (!res.ok) throw new Error(data.error)
+  return data
+}
+// Runs an action, showing any problem at the top of the page
+async function run(work) {
+  localError = ''
+  try { await work() } catch (e) { localError = e.message }
+  render()
+}
+const act = (path, body = {}) => run(async () => { state = await api(path, body); poll() })
+
+function poll() {
+  clearTimeout(timer)
+  if (!state.job) return
+  timer = setTimeout(async () => {
+    try { state = await api('state') } catch (e) { localError = e.message; state.job = null }
+    if (!state.job && open !== null) await loadTracks().catch(() => {})
+    render(); poll()
+  }, 1000)
+}
+
+// ----- step 1 -----
+const labels = { title: 'Song title', artist: 'Artist', album: 'Album', playlist: 'Playlist name', duration: 'Length', video_id: 'YouTube link or ID' }
+const toBase64 = file => new Promise((ok, no) => {
+  const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1] || ''); r.onerror = () => no(new Error('Couldn’t open ' + file.name)); r.readAsDataURL(file) })
+
+async function takeFiles(list) {
+  if (!list.length) return
+  await run(async () => {
+    files = await Promise.all([...list].map(async f => ({ name: f.name, data: await toBase64(f) })))
+    mapping = {}
+    await preview()
+  })
+}
+async function preview() {
+  $('preview').hidden = true
+  const p = await api('preview', { files, mapping })
+  const total = p.playlists.reduce((n, x) => n + x.total, 0)
+  $('found').textContent = total
+    ? `Found ${plural(total, 'song')} in ${plural(p.playlists.length, 'playlist')}. If something looks wrong, change the columns below.`
+    : 'No songs found yet. Pick the column that holds the song titles. If your file only lists playlist names, export it again with the songs included.'
+  if (total && p.no_songs.length) $('found').append(` No song column in: ${p.no_songs.join(', ')}.`)
+  $('map').replaceChildren(...Object.entries(labels).map(([field, text]) => {
+    const s = el('select', { onchange: () => { mapping[field] = s.value; run(preview) } },
+      el('option', { value: '', textContent: field === 'playlist' ? 'Use the file name' : 'None' }),
+      ...p.columns.map(c => el('option', { value: c, textContent: c })))
+    s.value = p.mapping[field] || ''
+    return el('label', {}, text, s)
+  }))
+  $('samples').replaceChildren(...p.playlists.slice(0, 5).map(x => el('p', {},
+    el('b', { textContent: x.name }), ` · ${plural(x.total, 'song')}`, el('br'),
+    el('span', { className: 'soft', textContent: x.sample.map(t => [t.title || t.video_id, t.artist].filter(Boolean).join(' by ')).join('; ') }))))
+  if (p.playlists.length > 5) $('samples').append(el('p', { className: 'soft', textContent: `and ${p.playlists.length - 5} more` }))
+  $('load').disabled = !total
+  $('preview').hidden = false
+}
+$('files').onchange = async e => { await takeFiles(e.target.files); e.target.value = '' }
+for (const type of ['dragover', 'dragleave', 'drop']) $('drop').addEventListener(type, e => {
+  e.preventDefault(); $('drop').classList.toggle('over', type === 'dragover'); if (type === 'drop') takeFiles(e.dataTransfer.files) })
+$('load').onclick = () => run(async () => {
+  state = await api('load', { files, mapping }); files = []; open = null; $('preview').hidden = true
+  if (state.playlists.some(p => p.waiting)) state = await api('match', {})
+  poll()
+})
+
+// ----- step 2 -----
+async function loadTracks() { tracks = (await api('tracks', { playlist: open })).tracks }
+const describe = c => [c.title, c.artist, c.album].filter(Boolean).join(' · ')
+
+function trackRow(t, i) {
+  const right = el('div')
+  if (t.status === 'added') right.append(el('span', { className: 'ok', textContent: 'Added' }))
+  else {
+    const choose = video_id => run(async () => { state = await api('choose', { playlist: open, track: i, video_id }); await loadTracks() })
+    const s = el('select', { ariaLabel: 'Match for ' + t.title, disabled: !!state.job })
+    if (t.status !== 'ready' && t.status !== 'skipped')
+      s.append(el('option', { value: '-', textContent: { check: 'Pick the right one…', missing: 'Not found', waiting: 'Not searched yet' }[t.status] }))
+    t.candidates.forEach(c => s.append(el('option', { value: c.video_id, textContent: describe(c) })))
+    if (t.video_id && !t.candidates.some(c => c.video_id === t.video_id)) s.append(el('option', { value: t.video_id, textContent: 'YouTube link: ' + t.video_id }))
+    s.append(el('option', { value: 'link', textContent: 'Paste a link…' }), el('option', { value: '', textContent: 'Leave out' }))
+    s.value = t.status === 'ready' ? t.video_id : t.status === 'skipped' ? '' : '-'
+    s.onchange = () => {
+      if (s.value !== 'link') return choose(s.value === '-' ? null : s.value)
+      const link = prompt('Paste the YouTube Music link for this song')
+      link ? choose(link) : render()
+    }
+    right.append(s)
+    const listen = t.video_id || t.candidates[0]?.video_id
+    if (listen) right.append(el('a', { href: 'https://music.youtube.com/watch?v=' + listen, target: '_blank', rel: 'noopener', textContent: 'Listen', style: 'color:inherit;font-size:14px' }))
+  }
+  return el('div', { className: 'track' }, el('div', {}, t.title || t.video_id, el('div', { className: 'soft', textContent: [t.artist, t.album].filter(Boolean).join(' · ') })), right)
+}
+
+function playlistRow(p, i) {
+  const counts = el('div', { className: 'counts' })
+  const parts = [[p.added, 'added', 'ok'], [p.ready, 'ready', 'ok'], [p.check, 'to check', 'warn'], [p.missing, 'not found', 'warn'], [p.skipped, 'left out', ''], [p.waiting, 'not searched yet', '']]
+  parts.filter(x => x[0]).forEach(([n, text, cls], k) => counts.append(k ? ' · ' : '', el('span', { className: cls, textContent: `${n} ${text}` })))
+  const row = el('div', { className: 'row' },
+    el('input', { type: 'checkbox', checked: p.selected, disabled: !!state.job, ariaLabel: 'Import ' + p.name, onchange: e => act('select', { playlist: i, selected: e.target.checked }) }),
+    el('div', { className: 'name' }, p.name, counts))
+  if (p.id) row.append(el('a', { href: 'https://music.youtube.com/playlist?list=' + encodeURIComponent(p.id), target: '_blank', rel: 'noopener', textContent: 'Open', style: 'color:inherit' }))
+  row.append(el('button', { textContent: open === i ? 'Hide songs' : 'Show songs', ariaExpanded: String(open === i), onclick: () => run(async () => {
+    if (open === i) open = null; else { open = i; tracks = []; await loadTracks() } }) }))
+  const box = el('div', { className: 'pl' }, row)
+  if (open === i) {
+    const list = el('div', { className: 'tracks' })
+    if (p.check) list.append(el('button', { textContent: `Accept the best guess for all ${p.check}`, disabled: !!state.job, onclick: () => run(async () => { state = await api('accept', { playlist: i }); await loadTracks() }) }))
+    // Songs needing attention first
+    const order = { check: 0, missing: 1, waiting: 2, skipped: 3, ready: 4, added: 5 }
+    list.append(...tracks.map((t, n) => [t, n]).sort((a, b) => order[a[0].status] - order[b[0].status]).map(x => trackRow(...x)))
+    box.append(list)
+  }
+  return box
+}
+$('match').onclick = () => act('match')
+$('reset').onclick = () => {
+  if (confirm('Clear this list and choose another file? Playlists already in YouTube Music stay there. Importing the same file again would create them a second time.')) { open = null; act('reset') } }
+
+// ----- step 3 -----
+$('connect-go').onclick = async () => {
+  $('connect-go').disabled = true
+  await run(async () => { state = await api('signin', { text: $('signin').value }); $('signin').value = '' })
+  $('connect-go').disabled = false
+}
+$('import').onclick = () => act('import')
+$('pause').onclick = () => act('pause')
+
+let drawn = ''
+function render() {
+  const has = state.playlists.length > 0, sum = k => state.playlists.reduce((n, p) => n + p[k], 0)
+  const error = localError || state.error
+  $('status').hidden = !(state.job || state.message || error)
+  $('message').textContent = state.message; $('error').textContent = error || ''; $('pause').hidden = !state.job
+  $('step-file').hidden = has; $('step-songs').hidden = $('step-send').hidden = !has
+  $('match').hidden = !!state.job || !sum('waiting'); $('reset').disabled = !!state.job
+  $('missing').parentElement.hidden = !(sum('check') + sum('missing') + sum('skipped'))
+  $('connect').hidden = !!state.account; $('connected').hidden = !state.account; $('account').textContent = state.account || ''
+  const ready = state.playlists.filter(p => p.selected).reduce((n, p) => n + p.ready, 0)
+  $('import').disabled = !!state.job || !ready
+  $('import').textContent = ready ? `Add ${plural(ready, 'song')} to YouTube Music` : 'Nothing left to add'
+  // Leave the list alone while nothing in it changed, so open menus and focus survive polling
+  const now = JSON.stringify([state.playlists, !!state.job, open, tracks])
+  if (now !== drawn || localError) { drawn = now; $('playlists').replaceChildren(...state.playlists.map(playlistRow)) }
+}
+run(async () => { state = await api('state'); poll() })
+</script>
+</body></html>
