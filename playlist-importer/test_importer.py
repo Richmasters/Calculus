@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import threading
 import time
 from http.cookiejar import Cookie
 from pathlib import Path
@@ -170,6 +171,47 @@ class BrowserSignInTests(unittest.TestCase):
         self.assertEqual(self.accounts("Only").account, "Only")
         # YouTube may answer with the first account again for a number that doesn't exist
         self.assertEqual(self.accounts("Same", "Same").account, "Same")
+
+
+class FakeWindow:
+    def __init__(self, cookies, opened=True):
+        self.cookies, self.opened, self.closed = list(cookies), opened, False
+
+    def is_open(self):
+        return self.opened
+
+    def cookie(self):
+        return self.cookies.pop(0) if len(self.cookies) > 1 else self.cookies[0]
+
+    def close(self):
+        self.closed = True
+
+
+class WindowTests(unittest.TestCase):
+    def sign_in(self, window):
+        fake = FakeYT()
+        fake.get_account_info = mock.Mock(side_effect=[ValueError, {"accountName": "Rich", "channelHandle": "@r"}])
+        app = web.App()
+        with mock.patch.object(web, "SignInWindow", lambda: window), mock.patch.object(web, "make_client", lambda h: fake), \
+                mock.patch.object(web.time, "sleep", lambda s: None):
+            app.open_window()
+            for _ in range(200):
+                if not app.signing_in:
+                    break
+                threading.Event().wait(0.01)
+        return app
+
+    def test_waits_until_signed_in(self):
+        window = FakeWindow([None, "a", "b"])
+        app = self.sign_in(window)
+        self.assertEqual((app.account, app.error, window.closed), ("Rich @r", "", False))
+        app.sign_out()
+        self.assertTrue(window.closed)
+
+    def test_closed_window_can_be_retried(self):
+        app = self.sign_in(FakeWindow([None], opened=False))
+        self.assertIn("closed", app.error)
+        self.assertIsNone(app.window)
 
 
 class JobTests(unittest.TestCase):

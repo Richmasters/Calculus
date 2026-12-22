@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -21,12 +22,14 @@ from ytmusicapi.helpers import initialize_headers
 import browser_signin
 import importer
 from importer import ImportProblem
+from signin_window import SignInWindow
 
 HERE = Path(__file__).parent
 STATE_FILE = Path(os.environ.get("PLAYLIST_IMPORTER_HOME", Path.home() / ".playlist-importer")) / "progress.json"
 BUNDLE = HERE / "playlists.json"  # optional: playlists with their songs already found
-PORT = int(os.environ.get("PORT", 8765))
+PORT = int(os.environ.get("PORT", 8770))
 BATCH = 50
+SIGN_IN_MINUTES = 10
 MAX_BODY = 60_000_000
 
 
@@ -47,6 +50,8 @@ class App:
         self.client = None
         self.account = None
         self.accounts = []  # (client, name, handle) to choose from
+        self.window = None
+        self.signing_in = False
         if STATE_FILE.exists():
             try:
                 self.playlists = json.loads(STATE_FILE.read_text("utf-8"))
@@ -95,7 +100,7 @@ class App:
                     "missing": count("missing"), "skipped": count("skipped"), "added": count("added"),
                 })
             return {"playlists": rows, "job": self.job, "message": self.message,
-                    "error": self.error, "account": self.account,
+                    "error": self.error, "account": self.account, "signing_in": self.signing_in,
                     "accounts": [{"name": name, "handle": handle} for _, name, handle in self.accounts]}
 
     def missing_csv(self):
@@ -168,6 +173,48 @@ class App:
         with self.lock:
             self.client, self.account = client, account
 
+    def open_window(self):
+        with self.lock:
+            self.sign_out()
+            window = self.window = SignInWindow()
+            self.signing_in, self.error, self.message = True, "", ""
+        threading.Thread(target=self._wait_for_sign_in, args=(window,), daemon=True).start()
+
+    def _wait_for_sign_in(self, window):
+        error = "Signing in took too long. Press Sign in to try again."
+        deadline = time.time() + SIGN_IN_MINUTES * 60
+        while time.time() < deadline and self.window is window:
+            time.sleep(1)
+            if not window.is_open():
+                error = "The sign-in window was closed before you finished. Press Sign in to try again."
+                break
+            cookie = window.cookie()
+            if not cookie:
+                continue
+            client = make_client({"cookie": cookie, "authorization": "SAPISIDHASH", "x-goog-authuser": "0",
+                                  "origin": "https://music.youtube.com"})
+            try:
+                info = client.get_account_info()
+            except Exception:  # still part way through signing in
+                time.sleep(2)
+                continue
+            with self.lock:
+                if self.window is window:
+                    self.client = client
+                    self.account = " ".join(filter(None, (info["accountName"], info.get("channelHandle"))))
+                    self.signing_in = False
+            return
+        with self.lock:
+            if self.window is window:
+                self.window, self.signing_in, self.error = None, False, error
+        window.close()
+
+    def _refresh_sign_in(self):
+        """Google renews its cookies every few minutes, so take the latest from the window while it's open."""
+        cookie = self.window and self.window.cookie()
+        if cookie:
+            self.client.base_headers["cookie"] = cookie
+
     def find_accounts(self, browser):
         """Every Google account signed in to that browser. Connects at once if there is only one."""
         self.idle()
@@ -205,8 +252,11 @@ class App:
     def sign_out(self):
         with self.lock:
             self.idle()
+            window, self.window = self.window, None
             self.client = self.account = None
-            self.accounts = []
+            self.accounts, self.signing_in = [], False
+        if window:
+            window.close()
 
     # ----- background jobs -----
 
@@ -278,6 +328,7 @@ class App:
                 continue
             if self.stop.is_set():
                 return "Paused."
+            self._refresh_sign_in()
             if not p["id"]:
                 self.message = f"Creating “{p['name']}”"
                 # Not retried: a lost reply could otherwise create the playlist twice
@@ -389,6 +440,8 @@ class Handler(BaseHTTPRequestHandler):
             app.select(body["playlist"], body["selected"])
         elif path == "/api/signin":
             app.sign_in(body["text"])
+        elif path == "/api/window":
+            app.open_window()
         elif path == "/api/accounts":
             app.find_accounts(body["browser"])
         elif path == "/api/account":
@@ -410,8 +463,13 @@ def main():
     try:
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     except OSError:
+        webbrowser.open(f"http://127.0.0.1:{PORT}")
         sys.exit(f"Port {PORT} is busy. The app may already be open at http://127.0.0.1:{PORT}")
     app.load_bundle()
+    # Closing the Terminal window should also close the sign-in window
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda *_: sys.exit())
     url = f"http://127.0.0.1:{PORT}"
     print(f"Playlist Importer is running at {url}\nKeep this window open. Press Ctrl+C to quit.")
     if "--no-browser" not in sys.argv:
@@ -420,6 +478,9 @@ def main():
         server.serve_forever()
     except KeyboardInterrupt:
         app.save()
+    finally:
+        if app.window:
+            app.window.close()
 
 
 if __name__ == "__main__":

@@ -58,12 +58,15 @@ li{margin-bottom:6px}
 <section id="step-send" hidden>
   <h2>3. Send to YouTube Music</h2>
   <div id="connect">
-    <p>Which browser are you signed in to YouTube Music with, on this computer?</p>
-    <div class="row" id="browsers"><button class="go" data-browser="chrome">Chrome</button><button data-browser="safari">Safari</button><button data-browser="firefox">Firefox</button><button data-browser="edge">Edge</button></div>
-    <p class="soft" style="margin-top:12px">Your Mac may ask for your password. That’s your Mac login password, and it lets the app read the browser’s saved sign-in. Only the YouTube part is used. It’s sent only to YouTube Music, and forgotten when you close the app.</p>
-    <div id="accounts" hidden><p>Which account should get the playlists?</p><div class="row"></div></div>
-    <details><summary>If that doesn’t work, copy the sign-in by hand</summary>
-    <p style="margin-top:12px">On a computer, in Chrome or Edge:</p>
+    <p>This opens a YouTube Music sign-in window. Sign in there with the Google account that should get the playlists, and leave that window open until they’ve been added.</p>
+    <button class="go" id="window">Sign in</button>
+    <p class="soft" style="margin-top:12px">Your sign-in goes only to Google. The app forgets it when you close it.</p>
+    <details><summary>Other ways to connect</summary>
+    <p style="margin-top:12px">Use the sign-in already saved in a browser on this computer. Your Mac may ask for its login password.</p>
+    <div class="row" id="browsers" style="margin-bottom:12px"><button data-browser="chrome">Chrome</button><button data-browser="safari">Safari</button><button data-browser="firefox">Firefox</button><button data-browser="edge">Edge</button></div>
+    <div id="accounts" hidden><p>Which account should get the playlists?</p><div class="row" style="margin-bottom:12px"></div></div>
+    <p>Or copy it by hand.</p>
+    <p>On a computer, in Chrome or Edge:</p>
     <ol>
       <li>Open <a href="https://music.youtube.com" target="_blank" rel="noopener" style="color:inherit">music.youtube.com</a> and make sure you’re signed in.</li>
       <li>Press F12 (Mac: ⌥⌘I), then open the <b>Network</b> tab.</li>
@@ -110,9 +113,9 @@ const act = (path, body = {}) => run(async () => { state = await api(path, body)
 
 function poll() {
   clearTimeout(timer)
-  if (!state.job) return
+  if (!state.job && !state.signing_in) return
   timer = setTimeout(async () => {
-    try { state = await api('state') } catch (e) { localError = e.message; state.job = null }
+    try { state = await api('state') } catch (e) { localError = e.message; state.job = null; state.signing_in = false }
     if (!state.job && open !== null) await loadTracks().catch(() => {})
     render(); poll()
   }, 1000)
@@ -228,6 +231,7 @@ for (const b of document.querySelectorAll('#browsers button')) b.onclick = async
   await run(async () => { state = await api('accounts', { browser: b.dataset.browser }) })
   all.forEach(x => x.disabled = false); b.textContent = text
 }
+$('window').onclick = () => act('window')
 $('signout').onclick = () => act('signout')
 $('import').onclick = () => act('import')
 $('pause').onclick = () => act('pause')
@@ -244,6 +248,7 @@ function render() {
   $('all').disabled = $('none').disabled = !!state.job; $('reset').disabled = !!state.job
   $('missing').parentElement.hidden = !(sum('check') + sum('missing') + sum('skipped'))
   $('connect').hidden = !!state.account; $('connected').hidden = !state.account; $('account').textContent = state.account || ''
+  $('window').textContent = state.signing_in ? 'Waiting for you to sign in… Open the window again' : 'Sign in'
   const accounts = state.accounts || []
   $('accounts').hidden = !accounts.length
   $('accounts').lastElementChild.replaceChildren(...accounts.map((a, number) => el('button', { textContent: [a.name, a.handle].filter(Boolean).join(' '), onclick: () => act('account', { number }) })))
