@@ -64,6 +64,11 @@ class CsvTests(unittest.TestCase):
         t = self.parse(text, mapping={"title": "Foo", "artist": "Bar"})[2][0]["tracks"][0]
         self.assertEqual((t["title"], t["artist"]), ("Dreams", "Fleetwood Mac"))
 
+    def test_saved_albums_and_artists_are_skipped(self):
+        r = self.parse("Track name,Artist name,Playlist name,Type\nPuppy,Fluke,Favorite Albums,Album\n"
+                       "Ren,,Favorite Artists,Artist\nAtom Bomb,Fluke,Good,Playlist\n")
+        self.assertEqual(([p["name"] for p in r[2]], r[4]), (["Good"], 2))
+
     def test_oversized_playlist_is_split(self):
         self.assertEqual([len(p["tracks"]) for p in self.parse("Title\n" + "a\n" * 5001)[2]], [5000, 1])
 
@@ -87,6 +92,9 @@ class MatchTests(unittest.TestCase):
         for t, song in [
             (track("Dreams", "Fleetwood Mac"), hit("a", "Dreams", "The Cranberries")),
             (track("Levels - Radio Edit", "Avicii"), hit("a", "Superlove (Radio Edit)", "Avicii")),
+            (track("Born To Synthesize - Pole Folder Remix", "Mona Lisa Overdrive"),
+             hit("a", "Born to Synthesize (Metafakt Remix)", "Mona Lisa Overdrive")),
+            (track("Loaded", "Primal Scream"), hit("a", "Loaded (Andy Weatherall Mix)", "Primal Scream")),
             (track("Dreams"), hit("a", "Dreams", "Fleetwood Mac")),
             (track("Dreams - Live", "Fleetwood Mac"), hit("a", "Dreams", "Fleetwood Mac")),
         ]:
@@ -95,6 +103,11 @@ class MatchTests(unittest.TestCase):
     def test_awkward_names(self):
         for title, artist, found_title, found_artist in [
             ("EARFQUAKE", "Tyler, The Creator", "EARFQUAKE", "Tyler, The Creator"),
+            ("Magic - Original Mix", "Digicult", "Magic", "Digicult"),
+            ("Mongoose - Tek Tonik Remix", "Art Of Trance", "Mongoose (Tektonik Remix)", "Art Of Trance"),
+            ("Walking Wounded - Omni Trio Remix", "Everything But The Girl",
+             "Walking Wounded (Omni Trio Mix)", "Everything But The Girl"),
+            ("Serenity Now - Fiord Remix", "Ace Ventura", "Serenity Now Fiord Remix", "Ace Ventura"),
             ("Halo", "Beyoncé", "Halo", "Beyonce"),
             ("夜に駆ける", "YOASOBI", "夜に駆ける", "YOASOBI"),
             ("Stay (with Justin Bieber)", "The Kid LAROI;Justin Bieber", "STAY", "The Kid LAROI"),
@@ -151,6 +164,13 @@ class JobTests(unittest.TestCase):
         self.assertEqual(self.yt.created, [("One", "PRIVATE")])
         self.assertEqual(self.yt.added["PL1"], ["axxxxxxxxxx"])
         self.assertIn("Someone", self.app.missing_csv())
+
+    def test_only_ticked_playlists_are_searched(self):
+        self.app.load([{"name": n, "tracks": [track("Dreams", "Fleetwood Mac")]} for n in ("One", "Two")])
+        self.app.select(None, False)
+        self.app.select(1, True)
+        self.run_job("match")
+        self.assertEqual([p["tracks"][0]["status"] for p in self.app.playlists], ["waiting", "ready"])
 
     def test_interrupted_import_resumes_after_restart(self):
         songs = [{**track(str(i)), "video_id": f"{i:011d}"} for i in range(120)]

@@ -128,7 +128,8 @@ class App:
     def select(self, playlist, selected):
         with self.lock:
             self.idle()
-            self.playlists[playlist]["selected"] = bool(selected)
+            for p in self.playlists if playlist is None else [self.playlists[playlist]]:
+                p["selected"] = bool(selected)
             self.save()
 
     def sign_in(self, text):
@@ -183,7 +184,8 @@ class App:
 
     def _match(self):
         yt = make_client()
-        todo = [t for p in self.playlists for t in p["tracks"] if t["status"] == "waiting"]
+        todo = [t for p in self.playlists if p["selected"]
+                for t in p["tracks"] if t["status"] == "waiting"]
         seen = {}
         for n, t in enumerate(todo):
             if self.stop.is_set():
@@ -304,9 +306,9 @@ class Handler(BaseHTTPRequestHandler):
     def act(self, path, body):
         if path in ("/api/preview", "/api/load"):
             files = [(f["name"], base64.b64decode(f["data"])) for f in body["files"]]
-            columns, mapping, playlists, no_songs = importer.parse_files(files, body.get("mapping"))
+            columns, mapping, playlists, no_songs, skipped = importer.parse_files(files, body.get("mapping"))
             if path == "/api/preview":
-                return {"columns": columns, "mapping": mapping, "no_songs": no_songs,
+                return {"columns": columns, "mapping": mapping, "no_songs": no_songs, "skipped": skipped,
                         "playlists": [{"name": p["name"], "total": len(p["tracks"]), "sample": p["tracks"][:3]}
                                       for p in playlists]}
             if not playlists:

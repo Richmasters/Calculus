@@ -85,10 +85,11 @@ def parse_video_id(value):
 def parse_files(files, mapping=None):
     """files: [(filename, bytes)]. mapping: {field: column name, or "" for none}.
 
-    Returns (columns, mapping used, playlists), playlists being
+    Returns (columns, mapping used, playlists, files without songs, rows skipped), playlists being
     [{"name", "tracks": [{"title", "artist", "album", "duration", "video_id"}]}].
+    Rows for saved albums and artists, which TuneMyMusic includes, are skipped.
     """
-    columns, used, playlists, no_songs = [], {}, {}, []
+    columns, used, playlists, no_songs, skipped = [], {}, {}, [], 0
     for filename, data in files:
         header, rows = read_rows(data)
         columns += [h for h in header if h and h not in columns]
@@ -103,7 +104,14 @@ def parse_files(files, mapping=None):
             continue
         index = {f: header.index(c) for f, c in cols.items() if c}
 
+        keys = [_header_key(h) for h in header]
+        type_index = keys.index("type") if "type" in keys else None
+
         for row in rows:
+            if type_index is not None and type_index < len(row) and row[type_index].strip().lower() in ("album", "artist"):
+                skipped += 1
+                continue
+
             def cell(field):
                 i = index.get(field)
                 return row[i].strip() if i is not None and i < len(row) else ""
@@ -125,7 +133,7 @@ def parse_files(files, mapping=None):
         for start in range(0, len(tracks), MAX_PLAYLIST):
             part = f" ({start // MAX_PLAYLIST + 1})" if start else ""
             result.append({"name": clean_name(name, part), "tracks": tracks[start:start + MAX_PLAYLIST]})
-    return columns, used, result, no_songs
+    return columns, used, result, no_songs, skipped
 
 
 def clean_name(name, suffix=""):
@@ -158,6 +166,29 @@ def strip_noise(title):
 def core_title(title):
     title = strip_noise(title)
     return EDITION.sub("", title).strip() or title
+
+
+MIX = r"\b(?:re)?mix(?:ed)?\b|\brmx\b|\bdub\b|\b(?:re)?edit\b|\brework\b|\bversion\b"
+MIX_IN_BRACKETS = re.compile(rf"[\(\[]([^\(\)\[\]]*(?:{MIX})[^\(\)\[\]]*)[\)\]]", re.IGNORECASE)
+MIX_AFTER_DASH = re.compile(rf"\s-\s(?!.*\s-\s)(.*(?:{MIX}).*)$", re.IGNORECASE)
+PLAIN_MIX_WORDS = set("remix remixed mix mixed rmx dub edit reedit rework version original radio club extended album "
+                      "single full length main the a s inch".split())
+
+
+def mix_name(title):
+    """Who or what a mix is named after: "Song - Bent Remix" gives "bent", "Song (Radio Edit)" gives ""."""
+    title = strip_noise(title)
+    match = MIX_IN_BRACKETS.search(title) or MIX_AFTER_DASH.search(title)
+    words = normalise(match.group(1)).split() if match else []
+    return " ".join(w for w in words if w not in PLAIN_MIX_WORDS and not w.isdigit())
+
+
+def same_mix(a, b):
+    mix_a, mix_b = mix_name(a), mix_name(b)
+    if mix_a == mix_b or similarity(mix_a, mix_b) >= 0.6:
+        return True
+    # Some titles name the mix without brackets: "Serenity Now Fiord Remix"
+    return any(mix and set(mix.split()) <= set(normalise(other).split()) for mix, other in ((mix_a, b), (mix_b, a)))
 
 
 def normalise(text):
@@ -197,10 +228,15 @@ def score(track, candidate):
     total = title * 0.6 + artist * 0.4
     if title < 0.7 or artist < 0.6:
         total = min(total, 0.6)
+    if not same_mix(track["title"], candidate["title"]):
+        total = min(total, 0.7)
     ours = f'{track["title"]} {track["album"]}'
     theirs = f'{candidate["title"]} {candidate["album"]}'
     our_words, their_words = set(normalise(ours).split()), set(normalise(theirs).split())
     our_title, their_title = set(normalise(track["title"]).split()), set(normalise(candidate["title"]).split())
+    for words in (our_words, their_words):
+        if "mix" in words:
+            words.add("remix")  # "Omni Trio Mix" and "Omni Trio Remix" are the same
     # A word in either title must turn up somewhere on the other side
     if VERSION_WORDS & ((our_title - their_words) | (their_title - our_words)):
         total -= 0.25

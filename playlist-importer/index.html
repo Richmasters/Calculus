@@ -43,14 +43,14 @@ li{margin-bottom:6px}
     <p id="found" style="margin-top:16px"></p>
     <div class="map" id="map"></div>
     <div id="samples"></div>
-    <button class="go" id="load">Find these songs</button>
+    <button class="go" id="load">Continue</button>
   </div>
 </section>
 
 <section id="step-songs" hidden>
-  <div class="row"><h2 style="flex:1">2. Check your songs</h2><button id="reset">Start over</button></div>
-  <p class="soft">Songs marked “to check” are left out until you accept them.</p>
-  <button class="go" id="match">Continue finding songs</button>
+  <div class="row"><h2 style="flex:1">2. Find and check your songs</h2><button id="reset">Start over</button></div>
+  <p class="soft">Tick the playlists you want. Try one or two first. Songs marked “to check” are left out until you accept them.</p>
+  <div class="row" style="margin-bottom:12px"><button class="go" id="match"></button><button id="all">Tick all</button><button id="none">Untick all</button></div>
   <div id="playlists"></div>
   <p style="margin:12px 0 0"><a id="missing" href="/api/missing.csv" style="color:inherit">Download the songs that aren’t being added</a></p>
 </section>
@@ -132,6 +132,7 @@ async function preview() {
     ? `Found ${plural(total, 'song')} in ${plural(p.playlists.length, 'playlist')}. If something looks wrong, change the columns below.`
     : 'No songs found yet. Pick the column that holds the song titles. If your file only lists playlist names, export it again with the songs included.'
   if (total && p.no_songs.length) $('found').append(` No song column in: ${p.no_songs.join(', ')}.`)
+  if (p.skipped) $('found').append(` ${plural(p.skipped, 'saved album or artist row')} will be left out, because they aren’t songs.`)
   $('map').replaceChildren(...Object.entries(labels).map(([field, text]) => {
     const s = el('select', { onchange: () => { mapping[field] = s.value; run(preview) } },
       el('option', { value: '', textContent: field === 'playlist' ? 'Use the file name' : 'None' }),
@@ -151,8 +152,6 @@ for (const type of ['dragover', 'dragleave', 'drop']) $('drop').addEventListener
   e.preventDefault(); $('drop').classList.toggle('over', type === 'dragover'); if (type === 'drop') takeFiles(e.dataTransfer.files) })
 $('load').onclick = () => run(async () => {
   state = await api('load', { files, mapping }); files = []; open = null; $('preview').hidden = true
-  if (state.playlists.some(p => p.waiting)) state = await api('match', {})
-  poll()
 })
 
 // ----- step 2 -----
@@ -205,6 +204,8 @@ function playlistRow(p, i) {
   return box
 }
 $('match').onclick = () => act('match')
+$('all').onclick = () => act('select', { playlist: null, selected: true })
+$('none').onclick = () => act('select', { playlist: null, selected: false })
 $('reset').onclick = () => {
   if (confirm('Clear this list and choose another file? Playlists already in YouTube Music stay there. Importing the same file again would create them a second time.')) { open = null; act('reset') } }
 
@@ -224,7 +225,9 @@ function render() {
   $('status').hidden = !(state.job || state.message || error)
   $('message').textContent = state.message; $('error').textContent = error || ''; $('pause').hidden = !state.job
   $('step-file').hidden = has; $('step-songs').hidden = $('step-send').hidden = !has
-  $('match').hidden = !!state.job || !sum('waiting'); $('reset').disabled = !!state.job
+  const waiting = state.playlists.filter(p => p.selected).reduce((n, p) => n + p.waiting, 0)
+  $('match').hidden = !!state.job || !waiting; $('match').textContent = `Find ${plural(waiting, 'song')}`
+  $('all').disabled = $('none').disabled = !!state.job; $('reset').disabled = !!state.job
   $('missing').parentElement.hidden = !(sum('check') + sum('missing') + sum('skipped'))
   $('connect').hidden = !!state.account; $('connected').hidden = !state.account; $('account').textContent = state.account || ''
   const ready = state.playlists.filter(p => p.selected).reduce((n, p) => n + p.ready, 0)

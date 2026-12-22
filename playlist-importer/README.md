@@ -15,7 +15,8 @@ The app opens in your browser at http://127.0.0.1:8765.
 ## Use it
 
 1. Choose your CSV file, or several at once.
-2. Check the songs it wasn't sure about. Those are left out until you accept them.
+2. Tick the playlists you want (try one first) and let it find the songs.
+   Check the ones it wasn't sure about. Those are left out until you accept them.
 3. Connect YouTube Music by following the steps on the page, then add the playlists.
 
 You can pause or close the app at any point. Progress is saved in
